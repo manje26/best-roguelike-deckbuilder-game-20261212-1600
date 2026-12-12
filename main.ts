@@ -17,7 +17,7 @@
 // upgraded forms, 12 relics, potions, a deck viewer, synthesized WebAudio,
 // and win/lose screens with a scored run summary.
 
-import { cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildDossier, DossierError, type DossierCaps } from './vendor/makefun-game.ts';
@@ -58,11 +58,40 @@ function preflight(): void {
     fail(`screenshots/ holds ${shots.length} images — the brief asks for 3 or 4`);
   }
   for (const shot of shots) {
-    const bytes = statSync(join(shotsDir, shot)).size;
+    const path = join(shotsDir, shot);
+    const bytes = statSync(path).size;
     if (bytes > caps.screenshots.max_bytes) {
       fail(`screenshots/${shot} is ${bytes} bytes — over the ${caps.screenshots.max_bytes} cap`);
     }
+    const size = imageSize(readFileSync(path));
+    if (!size) fail(`screenshots/${shot} is not a readable PNG or JPEG`);
+    const [long, short] = size.width >= size.height
+      ? [size.width, size.height] : [size.height, size.width];
+    if (long > 1280 || short < 480) {
+      fail(`screenshots/${shot} is ${size.width}×${size.height} — `
+        + 'the brief wants a long side of at most 1280 and a short side of at least 480');
+    }
   }
+}
+
+/** Pixel size of a PNG (IHDR) or JPEG (first SOF segment), or null. */
+function imageSize(data: Buffer): { width: number; height: number } | null {
+  const isPng = data.length > 24
+    && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  if (isPng) return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+  if (data.length < 4 || data[0] !== 0xff || data[1] !== 0xd8) return null;
+  let offset = 2;
+  while (offset + 9 < data.length) {
+    if (data[offset] !== 0xff) return null;
+    const marker = data[offset + 1]!;
+    const length = data.readUInt16BE(offset + 2);
+    // SOF0–SOF15 carry the frame size, except DHT/JPG/DAC markers.
+    if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+      return { height: data.readUInt16BE(offset + 5), width: data.readUInt16BE(offset + 7) };
+    }
+    offset += 2 + length;
+  }
+  return null;
 }
 
 preflight();
